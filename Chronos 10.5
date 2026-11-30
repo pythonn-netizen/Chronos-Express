@@ -1,0 +1,1831 @@
+import pygame
+import random
+import sys
+import math
+import serial
+import serial.tools.list_ports
+import time
+import threading
+
+# Try to import numpy for sound generation
+try:
+    import numpy as np
+    HAS_NUMPY = True
+except ImportError:
+    HAS_NUMPY = False
+    np = None
+
+pygame.init()
+pygame.mixer.init()
+
+# ============================================================
+# CONFIGURAÇÕES DA TELA
+# ============================================================
+WIDTH, HEIGHT = 960, 600
+screen = pygame.display.set_mode((WIDTH, HEIGHT))
+pygame.display.set_caption("Chronos Express v14.0 - Ultra Sensitivity Edition")
+clock = pygame.time.Clock()
+
+# ============================================================
+# CORES
+# ============================================================
+WHITE = (240, 240, 240)
+CYAN = (0, 255, 255)
+YELLOW = (255, 255, 0)
+GREEN = (0, 255, 120)
+BLUE = (0, 150, 255)
+RED = (255, 50, 70)
+ORANGE = (255, 130, 0)
+PURPLE = (180, 50, 255)
+PINK = (255, 0, 180)
+BLACK = (0, 0, 0)
+
+# ============================================================
+# TEMAS DAS FASES
+# ============================================================
+PHASE_THEMES = {
+    1: ((10, 10, 15), (40, 40, 50), (80, 80, 100), "NEON CITY"),
+    2: ((25, 18, 10), (60, 45, 30), (140, 100, 60), "OVERDRIVE DESERT"),
+    3: ((10, 25, 15), (30, 55, 40), (70, 150, 100), "NUCLEAR CORE"),
+    4: ((18, 10, 25), (45, 30, 60), (120, 70, 160), "VOID RIFT"),
+    5: ((25, 10, 12), (60, 30, 35), (160, 60, 80), "PARADOX MATRIX"),
+    6: ((10, 25, 30), (30, 60, 70), (60, 160, 200), "AQUATIC SPHERE"),
+    7: ((30, 10, 30), (65, 30, 65), (180, 70, 180), "CHRONOS SINGULARITY"),
+    8: ((35, 20, 10), (70, 50, 30), (180, 120, 50), "STEAM PUNK GEARS"),
+    9: ((15, 25, 35), (40, 60, 80), (130, 180, 220), "ICE AGE TUNDRA"),
+    10: ((30, 5, 10), (70, 20, 30), (220, 40, 60), "CYBER GLITCH HELL"),
+    11: ((5, 5, 5), (25, 25, 25), (200, 200, 200), "END OF TIME")
+}
+
+PHASE_EFFECTS = {
+    1: ("GRID", (0, 100, 100), 0, 0, 0),
+    2: ("DUST_UP", (200, 150, 50), -0.5, 2, 80),
+    3: ("FALL_RAD", (50, 200, 50), 1.2, 3, 60),
+    4: ("VOID_C", (50, 0, 80), 2.0, 1, 100),
+    5: ("GLITCH_S", (100, 0, 0), 0, 0, 0),
+    6: ("BUBBLES", (100, 200, 255), -0.8, 4, 70),
+    7: ("CONVERGE", (150, 0, 150), -1.5, 2, 90),
+    8: ("SMOKE", (130, 90, 40), -0.6, 5, 65),
+    9: ("SNOW", (220, 240, 255), 1.5, 2, 110),
+    10: ("HELL_PULSE", (200, 0, 0), 0, 0, 0),
+    11: ("STREAKS", (255, 255, 255), 4.0, 1, 120)
+}
+
+# ============================================================
+# SISTEMA DE SAVE/LOAD E CONFIGURAÇÕES
+# ============================================================
+import json
+import os
+
+SAVE_FILE = "chronos_save.json"
+SETTINGS_FILE = "chronos_settings.json"
+LEADERBOARD_FILE = "chronos_leaderboard.json"
+
+DEFAULT_SETTINGS = {
+    "master_volume": 0.7,
+    "sfx_volume": 0.8,
+    "music_volume": 0.5,
+    "difficulty": "NORMAL",  # EASY, NORMAL, HARD, INSANE
+    "fullscreen": False,
+    "show_fps": False,
+    "particle_quality": "HIGH",  # LOW, MEDIUM, HIGH
+    "screen_shake": True,
+    "colorblind_mode": False,
+    "controls": {
+        "left": "K_LEFT",
+        "right": "K_RIGHT",
+        "up": "K_UP",
+        "down": "K_DOWN",
+        "dash": "K_LSHIFT",
+        "pause": "K_ESCAPE"
+    }
+}
+
+DEFAULT_SAVE = {
+    "high_score": 0,
+    "best_phase": 1,
+    "best_deliveries": 0,
+    "total_deliveries": 0,
+    "total_playtime": 0.0,
+    "games_played": 0,
+    "chronos_shards": 0,  # Para upgrades permanentes (futuro)
+    "unlocked_phases": 1,
+    "statistics": {
+        "enemies_killed": 0,
+        "projectiles_dodged": 0,
+        "powerups_collected": 0,
+        "deaths": 0
+    }
+}
+
+def load_json(filepath, default):
+    try:
+        with open(filepath, 'r') as f:
+            return json.load(f)
+    except:
+        return default
+
+def save_json(filepath, data):
+    try:
+        with open(filepath, 'w') as f:
+            json.dump(data, f, indent=2)
+    except Exception as e:
+        print(f"Erro ao salvar {filepath}: {e}")
+
+# Carrega configurações e save
+settings = load_json(SETTINGS_FILE, DEFAULT_SETTINGS)
+save_data = load_json(SAVE_FILE, DEFAULT_SAVE)
+leaderboard = load_json(LEADERBOARD_FILE, [])
+
+# Aplica configurações
+pygame.mixer.set_num_channels(16)
+def set_master_volume(vol):
+    pygame.mixer.music.set_volume(vol * settings.get("music_volume", 0.5))
+    for i in range(pygame.mixer.get_num_channels()):
+        ch = pygame.mixer.Channel(i)
+        ch.set_volume(vol * settings.get("sfx_volume", 0.8))
+
+set_master_volume(settings.get("master_volume", 0.7))
+
+# ============================================================
+# NOVOS ESTADOS DO JOGO
+# ============================================================
+STATE_MENU = "MENU"
+STATE_PLAYING = "PLAYING"
+STATE_UPGRADE = "UPGRADE"
+STATE_CHOICE = "CHOICE"
+STATE_GAME_OVER = "GAME_OVER"
+STATE_VICTORY = "VICTORY"
+STATE_PAUSED = "PAUSED"
+STATE_SETTINGS = "SETTINGS"
+STATE_LEADERBOARD = "LEADERBOARD"
+STATE_MODE_SELECT = "MODE_SELECT"
+current_state = STATE_MENU
+
+# Modos de jogo
+MODE_STORY = "STORY"
+MODE_INFINITE = "INFINITE"
+MODE_DAILY = "DAILY"
+current_mode = MODE_STORY
+
+LOOP_TIME = 30.0
+MAX_DELIVERIES = 30
+time_left = LOOP_TIME
+deliveries_made = 0
+current_phase = 1
+
+background_particles = []
+projectiles = []
+
+# Variáveis de sessão
+session_start_time = time.time()
+session_deliveries = 0
+combo_count = 0
+combo_timer = 0.0
+max_combo = 0
+# ============================================================
+font_sm = pygame.font.SysFont("Arial", 19, bold=True)
+font_md = pygame.font.SysFont("Arial", 26, bold=True)
+font_lg = pygame.font.SysFont("Arial", 55, bold=True)
+
+# ============================================================
+# ESTADOS DO JOGO
+# ============================================================
+STATE_MENU = "MENU"
+STATE_PLAYING = "PLAYING"
+STATE_UPGRADE = "UPGRADE"
+STATE_CHOICE = "CHOICE"
+STATE_GAME_OVER = "GAME_OVER"
+STATE_VICTORY = "VICTORY"
+current_state = STATE_MENU
+
+# Índices de seleção dos menus
+menu_selected = 0
+pause_selected = 0
+settings_selected = 0
+leaderboard_tab = 0  # 0=Story, 1=Infinite, 2=Daily
+
+LOOP_TIME = 30.0
+MAX_DELIVERIES = 30
+time_left = LOOP_TIME
+deliveries_made = 0
+current_phase = 1
+
+background_particles = []
+projectiles = []
+
+# ============================================================
+# SISTEMA DE ÁUDIO
+# ============================================================
+def create_sound_wave(wave_func, sample_rate=22050, duration=0.2):
+    """Helper to create sound from wave function."""
+    if not HAS_NUMPY:
+        return pygame.mixer.Sound(buffer=bytes([0]) * 100)
+    try:
+        samples = int(sample_rate * duration)
+        t = np.linspace(0, duration, samples)
+        wave = wave_func(t)
+        wave = (wave * 32767).astype(np.int16)
+        return pygame.sndarray.make_sound(wave)
+    except Exception:
+        return pygame.mixer.Sound(buffer=bytes([0]) * 100)
+
+
+def create_hit_sound():
+    return create_sound_wave(
+        lambda t: np.random.normal(0, 0.3, len(t)) * np.exp(-t * 30),
+        duration=0.15
+    )
+
+
+def create_powerup_sound():
+    return create_sound_wave(
+        lambda t: np.sin(2 * np.pi * (440 + 220 * t / 0.3) * t) * np.exp(-t * 5),
+        duration=0.3
+    )
+
+
+def create_delivery_sound():
+    return create_sound_wave(
+        lambda t: (np.sin(2 * np.pi * 523 * t) + np.sin(2 * np.pi * 659 * t) + np.sin(2 * np.pi * 784 * t)) / 3 * np.exp(-t * 3),
+        duration=0.25
+    )
+
+
+def create_gameover_sound():
+    return create_sound_wave(
+        lambda t: np.sin(2 * np.pi * (440 - 200 * t / 0.8) * t) * np.exp(-t * 2),
+        duration=0.8
+    )
+
+
+def create_victory_sound():
+    return create_sound_wave(
+        lambda t: (np.sin(2 * np.pi * 523 * t) + np.sin(2 * np.pi * 659 * t) * 0.7 + np.sin(2 * np.pi * 784 * t) * 0.5) * np.exp(-t * 2),
+        duration=0.6
+    )
+
+
+hit_sound = create_hit_sound()
+powerup_sound = create_powerup_sound()
+delivery_sound = create_delivery_sound()
+gameover_sound = create_gameover_sound()
+victory_sound = create_victory_sound()
+
+# ============================================================
+# CLASSE PARA LEITURA DO ARDUINO (OTIMIZADA)
+# ============================================================
+class ArduinoReader:
+    def __init__(self, arduino):
+        self.arduino = arduino
+        self.running = True
+        self.last_data = (0, 0, 0)
+        self.lock = threading.Lock()
+        self.thread = threading.Thread(target=self._read_loop, daemon=True)
+        self.thread.start()
+
+    def _read_loop(self):
+        buffer = ""
+        while self.running:
+            if self.arduino and self.arduino.in_waiting > 0:
+                try:
+                    data = self.arduino.read(self.arduino.in_waiting).decode('utf-8', errors='ignore')
+                    buffer += data
+
+                    while '\n' in buffer:
+                        line, buffer = buffer.split('\n', 1)
+                        line = line.strip()
+                        if line:
+                            dados = line.split(',')
+                            if len(dados) == 3:
+                                with self.lock:
+                                    self.last_data = (int(dados[0]), int(dados[1]), int(dados[2]))
+                except Exception:
+                    pass
+            time.sleep(0.001)
+
+    def get_data(self):
+        with self.lock:
+            return self.last_data
+
+    def stop(self):
+        self.running = False
+        if self.thread.is_alive():
+            self.thread.join(timeout=0.5)
+
+
+# ============================================================
+# CONEXÃO COM ARDUINO
+# ============================================================
+arduino = None
+arduino_reader = None
+
+print("🔍 Procurando Arduino Uno...")
+for p in serial.tools.list_ports.comports():
+    if p.device == "COM1":
+        continue
+    try:
+        teste = serial.Serial(p.device, 115200, timeout=0.01)
+        print(f"🤖 Arduino na porta: {p.device}!")
+        arduino = teste
+        time.sleep(1)
+        arduino.flushInput()
+        arduino.flushOutput()
+        print("✅ Arduino conectado!")
+        arduino_reader = ArduinoReader(arduino)
+        break
+    except Exception:
+        continue
+
+if arduino is None:
+    print("⚠️ Arduino não encontrado. O jogo funcionará apenas com teclado.")
+
+# ============================================================
+# FUNÇÕES DE COMUNICAÇÃO
+# ============================================================
+def send_arduino_command(cmd):
+    if arduino:
+        try:
+            arduino.write(f"{cmd}\n".encode())
+            arduino.flush()
+        except Exception:
+            pass
+
+
+def update_arduino_display(time_left_val, deliveries_made_val, player_speed):
+    if arduino:
+        try:
+            commands = f"TIME:{time_left_val:.1f}\nDELIVERIES:{deliveries_made_val}\n"
+            arduino.write(commands.encode())
+            arduino.flush()
+        except Exception:
+            pass
+
+
+# ============================================================
+# CLASSES DO JOGO
+# ============================================================
+class Player:
+    def __init__(self):
+        self.size = 25
+        self.rect = pygame.Rect(0, 0, self.size, self.size)
+        self.reset_pos()
+        self.base_speed = 250.0
+        self.dash_cooldown_max = 1.5
+        self.shield_duration_max = 5.0
+        self.speed = self.base_speed
+        self.has_item = False
+        self.shield_timer = 0.0
+        self.dash_timer = 0.0
+        self.dash_cooldown = 0.0
+        self.dash_speed_multiplier = 3.5
+        self.is_dashing = False
+        self.move_dir = [0, 0]
+        self.last_non_zero_dir = [1, 0]
+        self.invincible_timer = 0.0
+        self.dash_ghosts = []
+
+    def reset_pos(self):
+        self.rect.x = WIDTH // 2
+        self.rect.y = HEIGHT // 2
+        self.shield_timer = 0.0
+        self.dash_timer = 0.0
+        self.dash_cooldown = 0.0
+        self.is_dashing = False
+        self.invincible_timer = 0.0
+        self.dash_ghosts = []
+
+    def trigger_dash(self):
+        if self.dash_cooldown <= 0 and (self.move_dir[0] != 0 or self.move_dir[1] != 0):
+            self.is_dashing = True
+            self.dash_timer = 0.15
+            self.dash_cooldown = self.dash_cooldown_max
+
+    def move(self, keys, arduino_inputs, obstacles, speed_zones, slow_zones, dt, enemies=None, base_rect=None):
+        if self.dash_cooldown > 0:
+            self.dash_cooldown -= dt
+        if self.invincible_timer > 0:
+            self.invincible_timer -= dt
+        if self.dash_timer > 0:
+            self.dash_timer -= dt
+            if self.dash_timer <= 0:
+                self.is_dashing = False
+
+        move_x, move_y = 0, 0
+
+        if keys[pygame.K_LEFT] or keys[pygame.K_a]:
+            move_x = -1
+        if keys[pygame.K_RIGHT] or keys[pygame.K_d]:
+            move_x = 1
+        if keys[pygame.K_UP] or keys[pygame.K_w]:
+            move_y = -1
+        if keys[pygame.K_DOWN] or keys[pygame.K_s]:
+            move_y = 1
+        if keys[pygame.K_LSHIFT] or keys[pygame.K_RSHIFT]:
+            self.trigger_dash()
+
+        ard_x, ard_y, ard_dash = arduino_inputs
+        if ard_x != 0:
+            move_x = ard_x
+        if ard_y != 0:
+            move_y = ard_y
+        if ard_dash == 1:
+            self.trigger_dash()
+
+        if move_x != 0 or move_y != 0:
+            length = math.sqrt(move_x**2 + move_y**2)
+            self.move_dir = [move_x / length, move_y / length]
+            self.last_non_zero_dir = self.move_dir
+        else:
+            self.move_dir = [0, 0]
+
+        current_speed = self.speed
+        if self.is_dashing:
+            current_speed = self.speed * self.dash_speed_multiplier
+            ghost_color = BLUE if self.has_item else CYAN
+            self.dash_ghosts.append((self.rect.copy(), 0.15, ghost_color))
+        else:
+            if any(self.rect.colliderect(zone) for zone in speed_zones):
+                current_speed = self.speed * 1.6
+            elif any(self.rect.colliderect(zone) for zone in slow_zones):
+                current_speed = self.speed * 0.5
+
+        eff_dir = self.last_non_zero_dir if self.is_dashing else self.move_dir
+
+        if eff_dir[0] != 0:
+            self.rect.x += eff_dir[0] * current_speed * dt
+            for obs in obstacles:
+                if self.rect.colliderect(obs):
+                    if eff_dir[0] > 0:
+                        self.rect.right = obs.left
+                    if eff_dir[0] < 0:
+                        self.rect.left = obs.right
+
+        if eff_dir[1] != 0:
+            self.rect.y += eff_dir[1] * current_speed * dt
+            for obs in obstacles:
+                if self.rect.colliderect(obs):
+                    if eff_dir[1] > 0:
+                        self.rect.bottom = obs.top
+                    if eff_dir[1] < 0:
+                        self.rect.top = obs.bottom
+
+        # Dash damage to enemies
+        if self.is_dashing and enemies:
+            for enemy in enemies[:]:
+                if self.rect.colliderect(enemy.rect):
+                    if enemy.take_damage(1, enemies, obstacles, base_rect):
+                        enemies.remove(enemy)
+                        # Score bonus for killing enemy with dash
+                        global combo_count, max_combo
+                        combo_count += 2
+                        if combo_count > max_combo:
+                            max_combo = combo_count
+
+        self.rect.clamp_ip(screen.get_rect())
+        self.dash_ghosts = [(g[0], g[1] - dt, g[2]) for g in self.dash_ghosts if g[1] > 0]
+
+    def draw(self, surface):
+        for ghost, time_active, color in self.dash_ghosts:
+            raw_alpha = int((time_active / 0.15) * 160)
+            alpha = max(0, min(255, raw_alpha))
+            s = pygame.Surface((self.size, self.size), pygame.SRCALPHA)
+            s.fill((*color[:3], alpha))
+            surface.blit(s, ghost.topleft)
+
+        if self.invincible_timer > 0 and int(self.invincible_timer * 12) % 2 == 0:
+            return
+
+        pygame.draw.rect(surface, CYAN, self.rect)
+        if self.has_item:
+            pygame.draw.rect(surface, YELLOW, self.rect, 2)
+        if self.shield_timer > 0:
+            pygame.draw.rect(surface, BLUE, self.rect.inflate(10, 10), 3)
+
+
+class Projectile:
+    def __init__(self, x, y, tx, ty):
+        self.size = 10
+        self.rect = pygame.Rect(x, y, self.size, self.size)
+        self.speed = 320.0
+        dx = tx - x
+        dy = ty - y
+        dist = math.hypot(dx, dy)
+        if dist != 0:
+            self.vx = (dx / dist) * self.speed
+            self.vy = (dy / dist) * self.speed
+        else:
+            self.vx, self.vy = self.speed, 0
+
+    def update(self, dt):
+        self.rect.x += self.vx * dt
+        self.rect.y += self.vy * dt
+
+    def draw(self, surface):
+        pygame.draw.ellipse(surface, PINK, self.rect)
+        pygame.draw.ellipse(surface, WHITE, self.rect.inflate(-4, -4), 1)
+
+
+class Enemy:
+    def __init__(self, obstacles, enemy_type="BOUNCER", phase=1, force_elite=False, base_rect=None):
+        self.size = 22
+        self.rect = pygame.Rect(0, 0, self.size, self.size)
+        self.type = enemy_type
+        self.phase = phase
+
+        # Sistema Elite (10% chance ou forçado)
+        self.is_elite = force_elite or (random.random() < 0.10)
+        elite_mult = 2.0 if self.is_elite else 1.0
+
+        base_speed_mult = 1.0 + (phase - 1) * 0.12
+        if enemy_type == "BOUNCER":
+            self.speed = 160.0 * base_speed_mult
+            self.max_hp = 1 * elite_mult
+        elif enemy_type == "CHASER":
+            self.speed = 110.0 * base_speed_mult
+            self.max_hp = 1 * elite_mult
+        elif enemy_type == "SNIPER":
+            self.speed = 65.0 * base_speed_mult
+            self.max_hp = 1 * elite_mult
+        elif enemy_type == "GHOST":
+            self.speed = 140.0 * base_speed_mult
+            self.max_hp = 1 * elite_mult
+        elif enemy_type == "SPLITTER":
+            self.speed = 100.0 * base_speed_mult
+            self.max_hp = 2 * elite_mult  # Mais resistente
+        elif enemy_type == "TELEPORTER":
+            self.speed = 130.0 * base_speed_mult
+            self.max_hp = 1 * elite_mult
+
+        self.hp = self.max_hp
+
+        angle = random.uniform(0, 2 * math.pi)
+        self.vx = math.cos(angle) * self.speed
+        self.vy = math.sin(angle) * self.speed
+        self.shoot_cooldown = random.uniform(1.0, 2.5)
+        self.teleport_cooldown = 0.0
+
+        # Propriedades para SPLITTER
+        self.split_count = 0  # Quantas vezes já dividiu (max 2)
+
+        while True:
+            self.rect.x = random.randint(100, WIDTH - 100)
+            self.rect.y = random.randint(100, HEIGHT - 100)
+            safe_center = pygame.Rect(WIDTH // 2 - 100, HEIGHT // 2 - 100, 200, 200)
+            if self.rect.colliderect(safe_center) or (base_rect and self.rect.colliderect(base_rect)):
+                continue
+            # GHOST e TELEPORTER podem spawnar em obstáculos
+            if enemy_type not in ["GHOST", "TELEPORTER"]:
+                if any(self.rect.colliderect(obs) for obs in obstacles):
+                    continue
+            break
+
+    def take_damage(self, amount, enemies_list, obstacles, base_rect):
+        """Aplica dano e retorna True se morreu. Lida com split."""
+        self.hp -= amount
+        if self.hp <= 0:
+            # SPLITTER divide-se ao morrer
+            if self.type == "SPLITTER" and self.split_count < 2:
+                for _ in range(2):
+                    new_enemy = Enemy(obstacles, "SPLITTER", self.phase, base_rect=base_rect)
+                    new_enemy.rect.center = self.rect.center
+                    new_enemy.split_count = self.split_count + 1
+                    new_enemy.size = max(12, self.size - 4)
+                    new_enemy.rect.size = (new_enemy.size, new_enemy.size)
+                    new_enemy.max_hp = 1
+                    new_enemy.hp = 1
+                    new_enemy.speed *= 1.3
+                    enemies_list.append(new_enemy)
+            return True
+        return False
+
+    def update(self, player_rect, obstacles, dt, projectiles_list, enemies_list=None, base_rect=None):
+        if self.type == "BOUNCER":
+            self.rect.x += self.vx * dt
+            self.rect.y += self.vy * dt
+            if self.rect.left <= 0 or self.rect.right >= WIDTH:
+                self.vx *= -1
+            if self.rect.top <= 0 or self.rect.bottom >= HEIGHT:
+                self.vy *= -1
+
+        elif self.type == "CHASER":
+            dx = player_rect.centerx - self.rect.centerx
+            dy = player_rect.centery - self.rect.centery
+            dist = math.hypot(dx, dy)
+            if dist != 0:
+                old_x = self.rect.x
+                self.rect.x += (dx / dist) * self.speed * dt
+                for obs in obstacles:
+                    if self.rect.colliderect(obs):
+                        self.rect.x = old_x
+
+                old_y = self.rect.y
+                self.rect.y += (dy / dist) * self.speed * dt
+                for obs in obstacles:
+                    if self.rect.colliderect(obs):
+                        self.rect.y = old_y
+
+        elif self.type == "SNIPER":
+            dx = player_rect.centerx - self.rect.centerx
+            dy = player_rect.centery - self.rect.centery
+            dist = math.hypot(dx, dy)
+            if dist > 180:
+                old_x = self.rect.x
+                self.rect.x += (dx / dist) * self.speed * dt
+                for obs in obstacles:
+                    if self.rect.colliderect(obs):
+                        self.rect.x = old_x
+
+                old_y = self.rect.y
+                self.rect.y += (dy / dist) * self.speed * dt
+                for obs in obstacles:
+                    if self.rect.colliderect(obs):
+                        self.rect.y = old_y
+
+            self.shoot_cooldown -= dt
+            if self.shoot_cooldown <= 0:
+                projectiles_list.append(Projectile(self.rect.centerx, self.rect.centery,
+                                                   player_rect.centerx, player_rect.centery))
+                self.shoot_cooldown = 2.5
+
+        elif self.type == "GHOST":
+            # GHOST: Move direto ao player ignorando obstáculos
+            dx = player_rect.centerx - self.rect.centerx
+            dy = player_rect.centery - self.rect.centery
+            dist = math.hypot(dx, dy)
+            if dist != 0:
+                self.rect.x += (dx / dist) * self.speed * dt
+                self.rect.y += (dy / dist) * self.speed * dt
+            # Não colide com obstáculos (passa através)
+
+        elif self.type == "SPLITTER":
+            # SPLITTER: Comportamento similar a CHASER mas mais lento
+            dx = player_rect.centerx - self.rect.centerx
+            dy = player_rect.centery - self.rect.centery
+            dist = math.hypot(dx, dy)
+            if dist != 0:
+                old_x = self.rect.x
+                self.rect.x += (dx / dist) * self.speed * dt
+                for obs in obstacles:
+                    if self.rect.colliderect(obs):
+                        self.rect.x = old_x
+
+                old_y = self.rect.y
+                self.rect.y += (dy / dist) * self.speed * dt
+                for obs in obstacles:
+                    if self.rect.colliderect(obs):
+                        self.rect.y = old_y
+
+        elif self.type == "TELEPORTER":
+            # TELEPORTER: Persegue normalmente, mas teleporta a cada 3s
+            self.teleport_cooldown -= dt
+
+            dx = player_rect.centerx - self.rect.centerx
+            dy = player_rect.centery - self.rect.centery
+            dist = math.hypot(dx, dy)
+
+            if dist > 200 and self.teleport_cooldown <= 0:
+                # Teleporta para perto do player (100-150px de distância)
+                angle = random.uniform(0, 2 * math.pi)
+                teleport_dist = random.uniform(100, 150)
+                new_x = player_rect.centerx + math.cos(angle) * teleport_dist
+                new_y = player_rect.centery + math.sin(angle) * teleport_dist
+                # Garante que está dentro da tela
+                new_x = max(50, min(WIDTH - 50, new_x))
+                new_y = max(50, min(HEIGHT - 50, new_y))
+                self.rect.center = (new_x, new_y)
+                self.teleport_cooldown = 3.0
+            elif dist != 0:
+                # Movimento normal quando não teleporta
+                old_x = self.rect.x
+                self.rect.x += (dx / dist) * self.speed * dt
+                for obs in obstacles:
+                    if self.rect.colliderect(obs):
+                        self.rect.x = old_x
+
+                old_y = self.rect.y
+                self.rect.y += (dy / dist) * self.speed * dt
+                for obs in obstacles:
+                    if self.rect.colliderect(obs):
+                        self.rect.y = old_y
+
+            self.shoot_cooldown -= dt
+            if self.shoot_cooldown <= 0:
+                projectiles_list.append(Projectile(self.rect.centerx, self.rect.centery,
+                                                   player_rect.centerx, player_rect.centery))
+                self.shoot_cooldown = 3.0
+
+    def draw(self, surface):
+        # Cores base por tipo
+        if self.type == "CHASER":
+            base_color = ORANGE
+        elif self.type == "SNIPER":
+            base_color = PURPLE
+        elif self.type == "GHOST":
+            base_color = (180, 180, 255)  # Azul claro fantasmagórico
+        elif self.type == "SPLITTER":
+            base_color = (255, 180, 100)  # Laranja claro
+        elif self.type == "TELEPORTER":
+            base_color = (200, 100, 255)  # Roxo mágico
+        else:
+            base_color = RED
+
+        # Elite: cor dourada + brilho
+        if self.is_elite:
+            # Desenha aura dourada
+            glow_rect = self.rect.inflate(8, 8)
+            pygame.draw.rect(surface, (255, 215, 0), glow_rect, 2)
+            # Corpo ligeiramente dourado
+            draw_color = tuple(min(255, c + 50) for c in base_color)
+        else:
+            draw_color = base_color
+
+        pygame.draw.rect(surface, draw_color, self.rect)
+        pygame.draw.rect(surface, WHITE, self.rect, 1)
+
+        # Indicador de HP se > 1
+        if self.max_hp > 1:
+            hp_width = (self.rect.width - 4) * self.hp / self.max_hp
+            hp_rect = pygame.Rect(self.rect.x + 2, self.rect.y - 6, hp_width, 3)
+            pygame.draw.rect(surface, RED, (self.rect.x + 2, self.rect.y - 6, self.rect.width - 4, 3))
+            pygame.draw.rect(surface, GREEN, hp_rect)
+
+
+# Tipos de Entrega
+DELIVERY_TYPES = {
+    "NORMAL": {
+        "name": "Normal", "color": YELLOW, "time_bonus": 8, "speed_bonus": 15,
+        "description": "Entrega padrão", "risk": "Baixo", "weight": 60
+    },
+    "FRAGILE": {
+        "name": "Frágil", "color": CYAN, "time_bonus": 15, "speed_bonus": 25,
+        "description": "Não colida!", "risk": "Médio", "weight": 20,
+        "on_hit": "break"  # Quebra se jogador tomar dano
+    },
+    "DANGEROUS": {
+        "name": "Perigoso", "color": RED, "time_bonus": 20, "speed_bonus": 10,
+        "description": "Radiação!", "risk": "Alto", "weight": 10,
+        "effect": "radiation"  # Drena tempo enquanto carrega
+    },
+    "URGENT": {
+        "name": "Urgente", "color": ORANGE, "time_bonus": 30, "speed_bonus": 50,
+        "description": "Timer curto!", "risk": "Crítico", "weight": 5,
+        "timer": 10.0  # Segundos para entregar
+    },
+    "SECRET": {
+        "name": "Secreta", "color": PURPLE, "time_bonus": 25, "speed_bonus": 30,
+        "description": "Upgrade grátis!", "risk": "Exploração", "weight": 5,
+        "reward": "upgrade"
+    }
+}
+
+class Collectible:
+    def __init__(self):
+        self.size = 20
+        self.rect = pygame.Rect(0, 0, self.size, self.size)
+        self.delivery_type = "NORMAL"
+        self.type_data = DELIVERY_TYPES["NORMAL"]
+        self.spawn_timer = 0.0  # Para URGENT
+        self.broken = False  # Para FRAGILE
+
+    def spawn(self, base_rect, obstacles, phase=1):
+        # Seleciona tipo baseado em pesos e fase
+        available = ["NORMAL"]
+        if phase >= 2:
+            available.append("FRAGILE")
+        if phase >= 3:
+            available.append("DANGEROUS")
+        if phase >= 4:
+            available.append("URGENT")
+        if phase >= 5:
+            available.append("SECRET")
+
+        # Escolha ponderada
+        weights = [DELIVERY_TYPES[t]["weight"] for t in available]
+        self.delivery_type = random.choices(available, weights=weights)[0]
+        self.type_data = DELIVERY_TYPES[self.delivery_type].copy()
+
+        # Inicializa timers específicos
+        if self.delivery_type == "URGENT":
+            self.type_data["timer"] = 10.0
+        self.broken = False
+
+        while True:
+            self.rect.x = random.randint(50, WIDTH - 50)
+            self.rect.y = random.randint(50, HEIGHT - 50)
+            if self.rect.colliderect(base_rect.inflate(20, 20)):
+                continue
+            if any(self.rect.colliderect(obs) for obs in obstacles):
+                continue
+            break
+
+    def update(self, dt):
+        """Atualiza timers para tipos especiais."""
+        if self.delivery_type == "URGENT":
+            self.type_data["timer"] -= dt
+            if self.type_data["timer"] <= 0:
+                return False  # Expirou
+        return True
+
+    def draw(self, surface):
+        color = self.type_data["color"]
+        if self.delivery_type == "URGENT":
+            # Pisca quando tempo acabando
+            if self.type_data["timer"] < 3 and int(self.type_data["timer"] * 10) % 2 == 0:
+                color = RED
+        elif self.delivery_type == "FRAGILE" and self.broken:
+            color = (100, 100, 100)  # Cinza quebrado
+
+        pygame.draw.ellipse(surface, color, self.rect)
+        pygame.draw.ellipse(surface, WHITE, self.rect.inflate(-6, -6), 2)
+
+        # Ícone do tipo
+        if self.delivery_type != "NORMAL":
+            icon_font = pygame.font.SysFont("Arial", 10, bold=True)
+            icons = {"FRAGILE": "💎", "DANGEROUS": "☢", "URGENT": "⚡", "SECRET": "?"}
+            if self.delivery_type in icons:
+                icon = icon_font.render(icons[self.delivery_type], True, WHITE)
+                surface.blit(icon, (self.rect.centerx - 4, self.rect.centery - 6))
+
+
+class PowerUp:
+    def __init__(self):
+        self.size = 18
+        self.rect = pygame.Rect(0, 0, self.size, self.size)
+        self.active = False
+
+    def spawn(self, base_rect, obstacles):
+        self.active = True
+        while True:
+            self.rect.x = random.randint(50, WIDTH - 50)
+            self.rect.y = random.randint(50, HEIGHT - 50)
+            if self.rect.colliderect(base_rect):
+                continue
+            if any(self.rect.colliderect(obs) for obs in obstacles):
+                continue
+            break
+
+    def draw(self, surface):
+        if self.active:
+            pygame.draw.rect(surface, BLUE, self.rect)
+            pygame.draw.rect(surface, WHITE, self.rect, 2)
+
+
+# ============================================================
+# FUNÇÕES AUXILIARES
+# ============================================================
+def generate_map(base_rect, player_rect=None):
+    obstacles = []
+    player_safe = pygame.Rect(player_rect.x - 60, player_rect.y - 60, 150, 150) if player_rect else pygame.Rect(0, 0, 0, 0)
+    safe_zone = pygame.Rect(WIDTH // 2 - 60, HEIGHT // 2 - 60, 120, 120)
+
+    while len(obstacles) < 6:
+        obs_w = random.randint(70, 130)
+        obs_h = random.randint(70, 130)
+        obs_x = random.randint(100, WIDTH - 200)
+        obs_y = random.randint(100, HEIGHT - 200)
+        new_obs = pygame.Rect(obs_x, obs_y, obs_w, obs_h)
+        if not new_obs.colliderect(safe_zone) and not new_obs.colliderect(base_rect) and not new_obs.colliderect(player_safe):
+            obstacles.append(new_obs)
+    return obstacles
+
+
+def generate_zones(obstacles, base_rect):
+    speed_zones, slow_zones = [], []
+    while len(speed_zones) < 3:
+        rz = pygame.Rect(random.randint(80, WIDTH - 150), random.randint(80, HEIGHT - 150), 70, 70)
+        if not rz.colliderect(base_rect) and not any(rz.colliderect(o) for o in obstacles):
+            speed_zones.append(rz)
+    while len(slow_zones) < 3:
+        rz = pygame.Rect(random.randint(80, WIDTH - 150), random.randint(80, HEIGHT - 150), 70, 70)
+        if not rz.colliderect(base_rect) and not any(rz.colliderect(o) for o in obstacles) and not any(rz.colliderect(s) for s in speed_zones):
+            slow_zones.append(rz)
+    return speed_zones, slow_zones
+
+
+def init_background_particles(effect_data):
+    particles = []
+    eff_type, color, vel, size, qty = effect_data
+    for _ in range(qty):
+        particles.append({
+            "x": random.randint(0, WIDTH),
+            "y": random.randint(0, HEIGHT),
+            "vel": random.uniform(vel * 0.7, vel * 1.3),
+            "size": random.uniform(size * 0.8, size * 1.2)
+        })
+    return particles
+
+
+def update_and_draw_background(surface, critical, t_idx):
+    global background_particles
+    current_phase_eff = PHASE_EFFECTS[t_idx]
+    eff_type = current_phase_eff[0]
+    eff_color = current_phase_eff[1]
+    draw_color = RED if critical else eff_color
+    s_part = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+
+    if eff_type == "GRID":
+        grid_color = (*draw_color, 40)
+        for x in range(0, WIDTH + 1, 40):
+            pygame.draw.line(s_part, grid_color, (x, HEIGHT), (WIDTH // 2, HEIGHT // 2), 1)
+        for y in range(HEIGHT // 2, HEIGHT + 1, 20):
+            pygame.draw.line(s_part, grid_color, (0, y), (WIDTH, y), 1)
+
+    elif eff_type in ["DUST_UP", "FALL_RAD", "BUBBLES", "VOID_C", "SMOKE", "SNOW"]:
+        particle_alpha = 100 if not critical else 180
+        for p in background_particles:
+            p["y"] += p["vel"]
+            if p["y"] < 0:
+                p["y"] = HEIGHT
+            if p["y"] > HEIGHT:
+                p["y"] = 0
+            p_size = int(p["size"])
+            if eff_type == "VOID_C":
+                char = random.choice("01$#%")
+                c_surface = font_sm.render(char, True, (*draw_color, particle_alpha))
+                s_part.blit(c_surface, (int(p["x"]), int(p["y"])))
+            elif eff_type == "BUBBLES":
+                pygame.draw.circle(s_part, (*draw_color, particle_alpha), (int(p["x"]), int(p["y"])), p_size, 1)
+            elif eff_type == "SMOKE":
+                pygame.draw.circle(s_part, (*draw_color, max(10, particle_alpha - 60)), (int(p["x"]), int(p["y"])), p_size + 4)
+            else:
+                pygame.draw.circle(s_part, (*draw_color, particle_alpha), (int(p["x"]), int(p["y"])), p_size)
+
+    elif eff_type == "STREAKS":
+        particle_alpha = 150 if not critical else 220
+        for p in background_particles:
+            p["y"] += p["vel"]
+            if p["y"] > HEIGHT:
+                p["y"] = 0
+            pygame.draw.line(s_part, (*draw_color, particle_alpha), (int(p["x"]), int(p["y"])), (int(p["x"]), int(p["y"] + 15)), 2)
+
+    elif eff_type == "CONVERGE":
+        particle_alpha = 130 if not critical else 200
+        center_x, center_y = WIDTH // 2, HEIGHT // 2
+        for p in background_particles:
+            dx = center_x - p["x"]
+            dy = center_y - p["y"]
+            dist = math.hypot(dx, dy)
+            if dist > 5:
+                p["x"] += (dx / dist) * p["vel"]
+                p["y"] += (dy / dist) * p["vel"]
+                pygame.draw.circle(s_part, (*draw_color, particle_alpha), (int(p["x"]), int(p["y"])), int(p["size"]))
+            else:
+                p["x"] = random.randint(0, WIDTH)
+                p["y"] = random.randint(0, HEIGHT)
+
+    surface.blit(s_part, (0, 0))
+
+
+def draw_text_with_shadow(surface, text, font, color, pos, shadow_color=(0, 0, 0)):
+    text_shadow = font.render(text, True, shadow_color)
+    text_main = font.render(text, True, color)
+    surface.blit(text_shadow, (pos[0] + 2, pos[1] + 2))
+    surface.blit(text_main, pos)
+
+
+def draw_centered_text(surface, text, font, color, y, shadow_color=(0, 0, 0), max_width=None, min_font_size=18):
+    """
+    Desenha texto centralizado horizontalmente, ajustando tamanho da fonte se necessário.
+    Retorna a altura total ocupada.
+    """
+    if max_width is None:
+        max_width = WIDTH - 40  # margem de 20px cada lado
+
+    # Tenta com a fonte original
+    text_surf = font.render(text, True, color)
+    if text_surf.get_width() <= max_width:
+        x = (WIDTH - text_surf.get_width()) // 2
+        draw_text_with_shadow(surface, text, font, color, (x, y), shadow_color)
+        return text_surf.get_height()
+
+    # Se muito largo, tenta fontes menores
+    for size in range(font.get_height() - 2, min_font_size - 1, -2):
+        small_font = pygame.font.SysFont("Arial", size, bold=True)
+        text_surf = small_font.render(text, True, color)
+        if text_surf.get_width() <= max_width:
+            x = (WIDTH - text_surf.get_width()) // 2
+            draw_text_with_shadow(surface, text, small_font, color, (x, y), shadow_color)
+            return text_surf.get_height()
+
+    # Se ainda muito largo, quebra em duas linhas
+    words = text.split()
+    mid = len(words) // 2
+    line1 = " ".join(words[:mid])
+    line2 = " ".join(words[mid:])
+
+    small_font = pygame.font.SysFont("Arial", min_font_size, bold=True)
+    surf1 = small_font.render(line1, True, color)
+    surf2 = small_font.render(line2, True, color)
+
+    x1 = (WIDTH - surf1.get_width()) // 2
+    x2 = (WIDTH - surf2.get_width()) // 2
+    draw_text_with_shadow(surface, line1, small_font, color, (x1, y), shadow_color)
+    draw_text_with_shadow(surface, line2, small_font, color, (x2, y + surf1.get_height() + 5), shadow_color)
+    return surf1.get_height() + surf2.get_height() + 5
+
+
+def draw_multiline_centered(surface, lines, font, color, start_y, shadow_color=(0, 0, 0), line_spacing=10):
+    """Desenha múltiplas linhas centralizadas."""
+    y = start_y
+    total_h = 0
+    for line in lines:
+        text_surf = font.render(line, True, color)
+        x = (WIDTH - text_surf.get_width()) // 2
+        x = max(20, min(x, WIDTH - text_surf.get_width() - 20))
+        draw_text_with_shadow(surface, line, font, color, (x, y), shadow_color)
+        y += text_surf.get_height() + line_spacing
+        total_h += text_surf.get_height() + line_spacing
+    return total_h
+
+
+def draw_menu_option(surface, text, font, color, y, selected=False, prefix="  "):
+    """Desenha opção de menu com indicador de seleção."""
+    display_text = f"{'► ' if selected else prefix}{text}"
+    text_surf = font.render(display_text, True, color)
+    x = (WIDTH - text_surf.get_width()) // 2
+    draw_text_with_shadow(surface, display_text, font, color, (x, y), BLACK)
+    return text_surf.get_height()
+
+
+def draw_slider(surface, label, value, min_val, max_val, y, font, selected=False):
+    """Desenha slider para configurações numéricas."""
+    color = CYAN if selected else WHITE
+    label_text = f"{label}: {int(value * 100)}%"
+    draw_centered_text(surface, label_text, font, color, y, BLACK)
+
+    # Barra visual
+    bar_width = 400
+    bar_x = (WIDTH - bar_width) // 2
+    bar_y = y + 35
+    pygame.draw.rect(surface, (50, 50, 60), (bar_x, bar_y, bar_width, 12), border_radius=6)
+    fill_width = int(bar_width * (value - min_val) / (max_val - min_val))
+    fill_color = CYAN if selected else BLUE
+    pygame.draw.rect(surface, fill_color, (bar_x, bar_y, fill_width, 12), border_radius=6)
+    pygame.draw.rect(surface, WHITE, (bar_x, bar_y, bar_width, 12), 1, border_radius=6)
+    return 50  # altura ocupada
+
+
+def save_game():
+    """Salva progresso do jogo."""
+    save_data["total_playtime"] += time.time() - session_start_time
+    save_data["games_played"] += 1
+    save_json(SAVE_FILE, save_data)
+    save_json(SETTINGS_FILE, settings)
+
+
+def add_to_leaderboard(mode, phase, deliveries, score, combo):
+    """Adiciona entrada ao leaderboard."""
+    entry = {
+        "name": "PLAYER",  # Futuro: input de nome
+        "mode": mode,
+        "phase": phase,
+        "deliveries": deliveries,
+        "score": score,
+        "max_combo": combo,
+        "date": time.strftime("%d/%m/%Y %H:%M")
+    }
+    leaderboard.append(entry)
+    leaderboard.sort(key=lambda x: x["score"], reverse=True)
+    # Mantém top 50
+    while len(leaderboard) > 50:
+        leaderboard.pop()
+    save_json(LEADERBOARD_FILE, leaderboard)
+
+
+def get_mode_leaderboard(mode, limit=10):
+    """Retorna leaderboard filtrado por modo."""
+    return [e for e in leaderboard if e["mode"] == mode][:limit]
+
+
+# ============================================================
+# INICIALIZAÇÃO
+# ============================================================
+base_rect = pygame.Rect(50, 50, 85, 85)
+player = Player()
+item = Collectible()
+powerup = PowerUp()
+obstacles = generate_map(base_rect, player.rect)
+speed_zones, slow_zones = generate_zones(obstacles, base_rect)
+enemies = [Enemy(obstacles, "BOUNCER", current_phase, base_rect=base_rect)]
+
+theme_idx = current_phase if current_phase in PHASE_EFFECTS else max(PHASE_EFFECTS.keys())
+background_particles = init_background_particles(PHASE_EFFECTS[theme_idx])
+
+
+def reset_full_game():
+    global deliveries_made, time_left, obstacles, speed_zones, slow_zones
+    global enemies, current_phase, background_particles, MAX_DELIVERIES, projectiles
+    global time_left, session_start_time, combo_count, combo_timer, max_combo
+
+    deliveries_made = 0
+    current_phase = 1
+    MAX_DELIVERIES = 30 if current_mode == MODE_STORY else 999999  # Infinito = sem limite
+    time_left = LOOP_TIME
+    projectiles.clear()
+
+    # Reset variáveis de sessão
+    session_start_time = time.time()
+    combo_count = 0
+    combo_timer = 0.0
+    max_combo = 0
+
+    player.base_speed = 250.0
+    player.speed = player.base_speed
+    player.dash_cooldown_max = 1.5
+    player.shield_duration_max = 5.0
+    player.reset_pos()
+    powerup.active = False
+
+    # Remove flag de fim de jogo se existir
+    if hasattr(player, '_game_ended'):
+        delattr(player, '_game_ended')
+
+    obstacles = generate_map(base_rect, player.rect)
+    speed_zones, slow_zones = generate_zones(obstacles, base_rect)
+    item.spawn(base_rect, obstacles)
+    enemies.clear()
+    enemies.append(Enemy(obstacles, "BOUNCER", current_phase, base_rect=base_rect))
+
+    t_idx = current_phase if current_phase in PHASE_EFFECTS else max(PHASE_EFFECTS.keys())
+    background_particles = init_background_particles(PHASE_EFFECTS[t_idx])
+
+    send_arduino_command("RESET")
+
+
+item.spawn(base_rect, obstacles)
+last_ticks = pygame.time.get_ticks()
+pulse_timer = 0
+last_arduino_update = 0
+ard_x, ard_y, ard_dash = 0, 0, 0
+
+running = True
+while running:
+    current_ticks = pygame.time.get_ticks()
+    dt = (current_ticks - last_ticks) / 1000.0
+    last_ticks = current_ticks
+    if dt > 0.05:
+        dt = 0.05
+
+    if arduino_reader:
+        ard_x, ard_y, ard_dash = arduino_reader.get_data()
+
+    theme_idx = current_phase if current_phase in PHASE_THEMES else max(PHASE_THEMES.keys())
+    bg_color, obs_color, border_color, phase_name = PHASE_THEMES[theme_idx]
+
+    # ============================================================
+    # ESTADO MENU
+    # ============================================================
+    if current_state == STATE_MENU:
+        screen.fill((10, 10, 15))
+        draw_centered_text(screen, "CHRONOS EXPRESS", font_lg, CYAN, HEIGHT // 6, BLUE)
+        draw_centered_text(screen, "Controle usando o Arduino Uno!", font_md, WHITE, HEIGHT // 3 - 20, BLACK)
+
+        # Opções do menu principal
+        menu_options = [
+            ("JOGAR (História)", MODE_STORY),
+            ("MODO INFINITO", MODE_INFINITE),
+            ("DESAFIO DIÁRIO", MODE_DAILY),
+            ("CONFIGURAÇÕES", STATE_SETTINGS),
+            ("LEADERBOARD", STATE_LEADERBOARD),
+            ("SAIR", None)
+        ]
+
+        start_y = HEIGHT // 2
+        for i, (text, target) in enumerate(menu_options):
+            color = CYAN if i == menu_selected else WHITE
+            prefix = "► " if i == menu_selected else "  "
+            draw_centered_text(screen, prefix + text, font_md, color, start_y + i * 55, BLACK)
+
+        # Dica de controles
+        draw_centered_text(screen, "[↑/↓] Navegar  [ENTER/ESPACO] Selecionar  [ESC] Sair", font_sm, (150, 150, 150), HEIGHT - 60, BLACK)
+
+        pygame.display.flip()
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                running = False
+                if arduino_reader:
+                    arduino_reader.stop()
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_UP:
+                    menu_selected = (menu_selected - 1) % len(menu_options)
+                elif event.key == pygame.K_DOWN:
+                    menu_selected = (menu_selected + 1) % len(menu_options)
+                elif event.key == pygame.K_RETURN or event.key == pygame.K_SPACE:
+                    selected = menu_options[menu_selected]
+                    if selected[1] == MODE_STORY:
+                        current_mode = MODE_STORY
+                        reset_full_game()
+                        current_state = STATE_PLAYING
+                        last_ticks = pygame.time.get_ticks()
+                    elif selected[1] in [MODE_INFINITE, MODE_DAILY]:
+                        current_mode = selected[1]
+                        reset_full_game()
+                        current_state = STATE_PLAYING
+                        last_ticks = pygame.time.get_ticks()
+                    elif selected[1] in [STATE_SETTINGS, STATE_LEADERBOARD]:
+                        current_state = selected[1]
+                        if selected[1] == STATE_SETTINGS:
+                            settings_selected = 0
+                        elif selected[1] == STATE_LEADERBOARD:
+                            leaderboard_tab = 0
+                    elif selected[1] is None:  # SAIR
+                        running = False
+                elif event.key == pygame.K_ESCAPE:
+                    running = False
+
+        if ard_dash == 1:
+            current_mode = MODE_STORY
+            reset_full_game()
+            current_state = STATE_PLAYING
+            last_ticks = pygame.time.get_ticks()
+
+    # ============================================================
+    # ESTADO PLAYING
+    # ============================================================
+    elif current_state == STATE_PLAYING:
+        time_left -= dt
+        pulse_timer += dt
+        # Combo timer
+        combo_timer += dt
+        if combo_timer >= 5.0:
+            combo_count = 0
+            combo_timer = 0.0
+
+        # Efeito DANGEROUS: radiação drena tempo
+        if player.has_item and item.delivery_type == "DANGEROUS":
+            time_left -= dt * 3.0  # 3 segundos por segundo
+
+        if player.shield_timer > 0:
+            player.shield_timer -= dt
+
+        if current_ticks - last_arduino_update > 100:
+            update_arduino_display(time_left, deliveries_made, player.speed)
+            last_arduino_update = current_ticks
+
+        is_critical = time_left <= 5.0 and int(time_left * 6) % 2 == 0
+        if is_critical:
+            screen.fill((50, 10, 15))
+            current_obs_border = RED
+            current_base_color = RED
+        else:
+            screen.fill(bg_color)
+            current_obs_border = border_color
+            pulse = math.sin(pulse_timer * 10) * 50 + 200
+            current_base_color = (0, pulse, pulse / 2 + 60)
+
+        update_and_draw_background(screen, is_critical, theme_idx)
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                running = False
+                if arduino_reader:
+                    arduino_reader.stop()
+            if event.type == pygame.KEYDOWN:
+                if event.key in [pygame.K_LSHIFT, pygame.K_RSHIFT, pygame.K_SPACE]:
+                    player.trigger_dash()
+                elif event.key == pygame.K_ESCAPE:
+                    current_state = STATE_PAUSED
+
+        keys = pygame.key.get_pressed()
+        player.move(keys, (ard_x, ard_y, ard_dash), obstacles, speed_zones, slow_zones, dt, enemies, base_rect)
+
+        for enemy in enemies[:]:  # Cópia para permitir remoção durante iteração
+            if enemy.update(player.rect, obstacles, dt, projectiles, enemies, base_rect):
+                enemies.remove(enemy)
+
+        for proj in projectiles[:]:
+            proj.update(dt)
+            if not screen.get_rect().colliderect(proj.rect):
+                if proj in projectiles:
+                    projectiles.remove(proj)
+
+        # Atualiza item (timers para URGENT, etc)
+        if not item.update(dt):
+            # URGENT expirou - respawn
+            item.spawn(base_rect, obstacles, current_phase)
+
+        if not player.has_item and player.rect.colliderect(item.rect):
+            player.has_item = True
+
+        if powerup.active and player.rect.colliderect(powerup.rect):
+            player.shield_timer = player.shield_duration_max
+            powerup.active = False
+            powerup_sound.play()
+            send_arduino_command("POWERUP")
+
+        if player.has_item and player.rect.colliderect(base_rect):
+            deliveries_made += 1
+            player.has_item = False
+
+            # Usa dados do tipo de entrega
+            dtype = item.type_data
+            time_bonus = dtype.get("time_bonus", 8)
+            speed_bonus = dtype.get("speed_bonus", 15)
+
+            player.speed += speed_bonus
+            time_left = min(LOOP_TIME, time_left + time_bonus)
+            projectiles.clear()
+            delivery_sound.play()
+            send_arduino_command("DELIVERY")
+
+            # Recompensas especiais por tipo
+            if item.delivery_type == "SECRET":
+                # Upgrade grátis imediato
+                current_state = STATE_UPGRADE
+            elif item.delivery_type == "URGENT":
+                # Bonus extra por entregar rápido
+                time_left = min(LOOP_TIME, time_left + 5.0)
+
+            # Sistema de Combo
+            if combo_timer > 0 and combo_timer < 5.0:  # Entrega rápida (< 5s)
+                combo_count += 1
+            else:
+                combo_count = 1
+            combo_timer = 0.0
+            if combo_count > max_combo:
+                max_combo = combo_count
+
+            # Bônus de combo
+            if combo_count >= 3:
+                time_left += 2.0  # Bonus tempo
+            if combo_count >= 5 and not powerup.active:
+                powerup.spawn(base_rect, obstacles)  # Powerup grátis
+            if combo_count >= 10:
+                time_left = min(LOOP_TIME, time_left + 5.0)  # Time bonus grande
+
+            if deliveries_made >= MAX_DELIVERIES:
+                if current_mode == MODE_STORY and MAX_DELIVERIES == 30 and deliveries_made == 30:
+                    current_state = STATE_CHOICE
+                else:
+                    current_state = STATE_VICTORY
+                    victory_sound.play()
+                    send_arduino_command("VICTORY")
+            else:
+                obstacles = generate_map(base_rect, player.rect)
+                speed_zones, slow_zones = generate_zones(obstacles, base_rect)
+                item.spawn(base_rect, obstacles, current_phase)
+
+                if not powerup.active and random.random() <= 0.35:
+                    powerup.spawn(base_rect, obstacles)
+
+                if deliveries_made % 5 == 0:
+                    current_phase += 1
+                    # Novos tipos desbloqueiam conforme a fase
+                    available_types = ["BOUNCER", "CHASER", "SNIPER"]
+                    if current_phase >= 3:
+                        available_types.append("GHOST")
+                    if current_phase >= 5:
+                        available_types.append("SPLITTER")
+                    if current_phase >= 7:
+                        available_types.append("TELEPORTER")
+                    next_type = random.choice(available_types)
+                    enemies.append(Enemy(obstacles, next_type, current_phase, base_rect=base_rect))
+
+                    next_theme_idx = current_phase if current_phase in PHASE_EFFECTS else max(PHASE_EFFECTS.keys())
+                    background_particles = init_background_particles(PHASE_EFFECTS[next_theme_idx])
+                    current_state = STATE_UPGRADE
+
+        if player.shield_timer <= 0 and player.invincible_timer <= 0:
+            hit = False
+            for enemy in enemies:
+                if player.rect.colliderect(enemy.rect):
+                    hit = True
+                    break
+
+            for proj in projectiles[:]:
+                if player.rect.colliderect(proj.rect):
+                    hit = True
+                    if proj in projectiles:
+                        projectiles.remove(proj)
+                    break
+
+            if hit:
+                time_left -= 4.0
+                player.invincible_timer = 1.2
+                hit_sound.play()
+                send_arduino_command("HIT")
+                # Reset combo on hit
+                combo_count = 0
+                combo_timer = 0.0
+
+                # FRAGILE quebra se levando hit
+                if player.has_item and item.delivery_type == "FRAGILE" and not item.broken:
+                    item.broken = True
+                    item.delivery_type = "NORMAL"
+                    item.type_data = DELIVERY_TYPES["NORMAL"]
+                    # Penalidade: perde o item
+                    player.has_item = False
+
+                # This block was dead code (shield_timer <= 0 guaranteed), keeping for Arduino feedback
+                if player.shield_timer > 0:
+                    send_arduino_command("SHIELD")
+
+        if time_left <= 0:
+            current_state = STATE_GAME_OVER
+            gameover_sound.play()
+            send_arduino_command("GAMEOVER")
+
+        # RENDERIZAÇÃO
+        for zone in speed_zones:
+            pulse_cyan = math.sin(pulse_timer * 15) * 60 + 190
+            pygame.draw.rect(screen, (0, 40, 20), zone)
+            pygame.draw.rect(screen, RED if is_critical else (0, pulse_cyan, pulse_cyan), zone, 1)
+        for zone in slow_zones:
+            pygame.draw.rect(screen, (25, 10, 40), zone)
+            pygame.draw.rect(screen, RED if is_critical else border_color, zone, 1)
+
+        pygame.draw.rect(screen, GREEN, base_rect, 1)
+        pygame.draw.rect(screen, current_base_color, base_rect.inflate(-4, -4), 2)
+
+        for obs in obstacles:
+            pygame.draw.rect(screen, obs_color, obs)
+            pygame.draw.rect(screen, current_obs_border, obs, 1)
+
+        if not player.has_item:
+            item.draw(screen)
+        powerup.draw(screen)
+        player.draw(screen)
+        for enemy in enemies:
+            enemy.draw(screen)
+        for proj in projectiles:
+            proj.draw(screen)
+
+        timer_color = RED if time_left <= 5 else WHITE
+        draw_text_with_shadow(screen, f"{max(0.0, time_left):.1f}s", font_lg, timer_color, (WIDTH - 150, 20))
+
+        full_phase_string = f"ÉPOCA: {phase_name} (FASE {current_phase})"
+        phase_x = (WIDTH - font_md.render(full_phase_string, True, border_color).get_width()) // 2
+        draw_text_with_shadow(screen, full_phase_string, font_md, border_color, (phase_x, HEIGHT - 110))
+
+        draw_text_with_shadow(screen, f"ENTREGAS: {deliveries_made}/{MAX_DELIVERIES if MAX_DELIVERIES < 999999 else '∞'}", font_sm, WHITE, (20, HEIGHT - 100))
+        speed_percentage = int((player.speed / 250.0) * 100)
+        draw_text_with_shadow(screen, f"VELOCIDADE: {speed_percentage}%", font_sm, CYAN, (20, HEIGHT - 70))
+
+        # Combo display
+        if combo_count > 0:
+            combo_color = YELLOW if combo_count < 5 else ORANGE if combo_count < 10 else RED
+            draw_text_with_shadow(screen, f"COMBO: {combo_count}x", font_sm, combo_color, (20, HEIGHT - 40))
+
+        if player.dash_cooldown > 0:
+            draw_text_with_shadow(screen, "DASH: RECARGANDO", font_sm, RED, (WIDTH - 240, HEIGHT - 40))
+        else:
+            dash_color = BLUE if player.has_item else CYAN
+            draw_text_with_shadow(screen, "DASH: PRONTO! [Botão Externo]", font_sm, dash_color, (WIDTH - 240, HEIGHT - 40))
+
+        if player.shield_timer > 0:
+            draw_text_with_shadow(screen, f"ESCUDO: {player.shield_timer:.1f}s", font_sm, BLUE, (WIDTH - 240, HEIGHT - 70))
+        elif player.invincible_timer > 0:
+            draw_text_with_shadow(screen, f"IMUNIDADE: {player.invincible_timer:.1f}s", font_sm, WHITE, (WIDTH - 240, HEIGHT - 70))
+
+        if arduino:
+            draw_text_with_shadow(screen, "🔗 ARDUINO CONECTADO", font_sm, GREEN, (10, 10))
+        else:
+            draw_text_with_shadow(screen, "⚠️ ARDUINO DESCONECTADO", font_sm, RED, (10, 10))
+
+        pygame.display.flip()
+        clock.tick(60)
+
+    # ============================================================
+    # ESTADO UPGRADE
+    # ============================================================
+    elif current_state == STATE_UPGRADE:
+        screen.fill((15, 15, 25))
+
+        # Título principal com auto-ajuste
+        title_text = f"ERA {phase_name} ALCANÇADA!"
+        draw_centered_text(screen, title_text, font_lg, border_color, HEIGHT // 6, BLACK)
+
+        # Subtítulo
+        subtitle_text = "Escolha seu Módulo Temporal [1], [2] ou [3]:"
+        draw_centered_text(screen, subtitle_text, font_md, WHITE, HEIGHT // 3, BLACK)
+
+        # Opções centralizadas
+        options = [
+            ("[1] HIPER-MOTORES: +15% Velocidade Geral", CYAN),
+            (f"[2] REBOBINAR DASH: Cooldown reduzido (Atual: {player.dash_cooldown_max:.1f}s)", BLUE),
+            ("[3] SUPER ESCUDO: Escudos duram +3 segundos", WHITE),
+        ]
+        start_y = HEIGHT // 2
+        for i, (text, color) in enumerate(options):
+            draw_centered_text(screen, text, font_sm, color, start_y + i * 55, BLACK)
+
+        pygame.display.flip()
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                running = False
+                if arduino_reader:
+                    arduino_reader.stop()
+            if event.type == pygame.KEYDOWN:
+                upgraded = False
+                if event.key in [pygame.K_1, pygame.K_KP1]:
+                    player.base_speed *= 1.15
+                    player.speed = player.base_speed
+                    upgraded = True
+                elif event.key in [pygame.K_2, pygame.K_KP2]:
+                    player.dash_cooldown_max = max(0.4, player.dash_cooldown_max - 0.25)
+                    upgraded = True
+                elif event.key in [pygame.K_3, pygame.K_KP3]:
+                    player.shield_duration_max += 3.0
+                    upgraded = True
+                if upgraded:
+                    current_state = STATE_PLAYING
+                    last_ticks = pygame.time.get_ticks()
+
+    # ============================================================
+    # ESTADO CHOICE
+    # ============================================================
+    elif current_state == STATE_CHOICE:
+        screen.fill((10, 15, 30))
+
+        # Usa draw_centered_text para auto-ajuste
+        draw_centered_text(screen, "LINHA TEMPORAL ESTABILIZADA!", font_lg, GREEN, HEIGHT // 5, BLACK)
+        draw_centered_text(screen, "Você atingiu 30 Entregas. O que deseja fazer?", font_md, WHITE, HEIGHT // 2 - 40, BLACK)
+        draw_centered_text(screen, "[V] CONCLUIR MISSÃO: Sair vitorioso.", font_sm, GREEN, HEIGHT // 2 + 20, BLACK)
+        draw_centered_text(screen, "[C] CONTINUAR DESAFIO: Viajar para 4 novas eras (Até 50 entregas!).", font_sm, ORANGE, HEIGHT // 2 + 70, BLACK)
+        pygame.display.flip()
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                running = False
+                if arduino_reader:
+                    arduino_reader.stop()
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_v:
+                    current_state = STATE_VICTORY
+                    victory_sound.play()
+                    send_arduino_command("VICTORY")
+                elif event.key == pygame.K_c:
+                    MAX_DELIVERIES = 50
+                    current_phase += 1
+                    available_types = ["BOUNCER", "CHASER", "SNIPER"]
+                    if current_phase >= 3:
+                        available_types.append("GHOST")
+                    if current_phase >= 5:
+                        available_types.append("SPLITTER")
+                    if current_phase >= 7:
+                        available_types.append("TELEPORTER")
+                    enemies.append(Enemy(obstacles, random.choice(available_types), current_phase, base_rect=base_rect))
+                    next_theme_idx = current_phase if current_phase in PHASE_EFFECTS else max(PHASE_EFFECTS.keys())
+                    background_particles = init_background_particles(PHASE_EFFECTS[next_theme_idx])
+                    obstacles = generate_map(base_rect, player.rect)
+                    speed_zones, slow_zones = generate_zones(obstacles, base_rect)
+                    item.spawn(base_rect, obstacles)
+                    current_state = STATE_UPGRADE
+                    last_ticks = pygame.time.get_ticks()
+
+    # ============================================================
+    # ESTADO GAME OVER / VICTORY
+    # ============================================================
+    elif current_state in [STATE_GAME_OVER, STATE_VICTORY]:
+        # Salva score e stats apenas na primeira vez que entra neste estado
+        if not hasattr(player, '_game_ended'):
+            player._game_ended = True
+            session_time = time.time() - session_start_time
+            score = int(deliveries_made * 100 + current_phase * 500 + max_combo * 100 + session_time * 10)
+
+            # Atualiza save data
+            save_data["total_deliveries"] += deliveries_made
+            save_data["total_playtime"] += session_time
+            save_data["games_played"] += 1
+            save_data["statistics"]["deaths"] += 1 if current_state == STATE_GAME_OVER else 0
+            if current_phase > save_data["best_phase"]:
+                save_data["best_phase"] = current_phase
+            if deliveries_made > save_data["best_deliveries"]:
+                save_data["best_deliveries"] = deliveries_made
+            if score > save_data["high_score"]:
+                save_data["high_score"] = score
+            save_json(SAVE_FILE, save_data)
+
+            # Adiciona ao leaderboard
+            add_to_leaderboard(current_mode, current_phase, deliveries_made, score, max_combo)
+
+        screen.fill((25, 10, 10) if current_state == STATE_GAME_OVER else (10, 30, 20))
+        title_text = "LINHA TEMPORAL COLAPSOU" if current_state == STATE_GAME_OVER else "LINHA DO TEMPO SALVA!"
+        clr = RED if current_state == STATE_GAME_OVER else GREEN
+
+        # Textos a exibir
+        hint_text = "Pressione ESPAÇO ou o Botão Físico para voltar ao Menu"
+        session_time = time.time() - session_start_time
+        score = int(deliveries_made * 100 + current_phase * 500 + max_combo * 100 + session_time * 10)
+        stats_text = f"Entregas: {deliveries_made} | Fase: {current_phase} | Velocidade: {int((player.speed / 250.0) * 100)}% | Score: {score:,}"
+
+        # Usa draw_centered_text para auto-ajuste
+        draw_centered_text(screen, title_text, font_lg, clr, HEIGHT // 5, BLACK)
+        draw_centered_text(screen, stats_text, font_sm, WHITE, HEIGHT // 2 - 20, BLACK)
+        draw_centered_text(screen, f"Tempo: {session_time:.1f}s | Combo Máx: {max_combo}x", font_sm, CYAN, HEIGHT // 2 + 20, BLACK)
+        draw_centered_text(screen, hint_text, font_sm, CYAN, HEIGHT - 100, BLACK)
+        pygame.display.flip()
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                running = False
+                if arduino_reader:
+                    arduino_reader.stop()
+            if event.type == pygame.KEYDOWN and event.key == pygame.K_SPACE:
+                send_arduino_command("MENU")
+                current_state = STATE_MENU
+                # Reset flag para próxima partida
+                if hasattr(player, '_game_ended'):
+                    delattr(player, '_game_ended')
+
+        if ard_dash == 1:
+            send_arduino_command("MENU")
+            current_state = STATE_MENU
+            if hasattr(player, '_game_ended'):
+                delattr(player, '_game_ended')
+
+    # ============================================================
+    # ESTADO PAUSADO
+    # ============================================================
+    elif current_state == STATE_PAUSED:
+        # Overlay semi-transparente
+        overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 180))
+        screen.blit(overlay, (0, 0))
+
+        draw_centered_text(screen, "PAUSADO", font_lg, CYAN, HEIGHT // 4, BLACK)
+
+        pause_options = [
+            ("CONTINUAR", STATE_PLAYING),
+            ("CONFIGURAÇÕES", STATE_SETTINGS),
+            ("MENU PRINCIPAL", STATE_MENU),
+            ("SAIR DO JOGO", None)
+        ]
+
+        start_y = HEIGHT // 2 - 40
+        for i, (text, target) in enumerate(pause_options):
+            color = CYAN if i == pause_selected else WHITE
+            prefix = "► " if i == pause_selected else "  "
+            draw_centered_text(screen, prefix + text, font_md, color, start_y + i * 55, BLACK)
+
+        draw_centered_text(screen, "[↑/↓] Navegar  [ENTER/ESPACO] Selecionar  [ESC] Continuar", font_sm, (150, 150, 150), HEIGHT - 60, BLACK)
+
+        pygame.display.flip()
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                running = False
+                if arduino_reader:
+                    arduino_reader.stop()
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    current_state = STATE_PLAYING
+                    last_ticks = pygame.time.get_ticks()
+                elif event.key == pygame.K_UP:
+                    pause_selected = (pause_selected - 1) % len(pause_options)
+                elif event.key == pygame.K_DOWN:
+                    pause_selected = (pause_selected + 1) % len(pause_options)
+                elif event.key == pygame.K_RETURN or event.key == pygame.K_SPACE:
+                    selected = pause_options[pause_selected]
+                    if selected[1] == STATE_PLAYING:
+                        current_state = STATE_PLAYING
+                        last_ticks = pygame.time.get_ticks()
+                    elif selected[1] in [STATE_SETTINGS, STATE_MENU]:
+                        current_state = selected[1]
+                        if selected[1] == STATE_SETTINGS:
+                            settings_selected = 0
+                    elif selected[1] is None:
+                        running = False
+
+    # ============================================================
+    # ESTADO CONFIGURAÇÕES
+    # ============================================================
+    elif current_state == STATE_SETTINGS:
+        screen.fill((15, 15, 25))
+        draw_centered_text(screen, "CONFIGURAÇÕES", font_lg, CYAN, HEIGHT // 8, BLACK)
+
+        # Opções de configuração
+        settings_options = [
+            ("Volume Geral", "master_volume", 0.0, 1.0),
+            ("Volume Efeitos", "sfx_volume", 0.0, 1.0),
+            ("Volume Música", "music_volume", 0.0, 1.0),
+            ("Dificuldade", "difficulty", ["EASY", "NORMAL", "HARD", "INSANE"]),
+            ("Qualidade Partículas", "particle_quality", ["LOW", "MEDIUM", "HIGH"]),
+            ("Tremor de Tela", "screen_shake", None),
+            ("Modo Daltônico", "colorblind_mode", None),
+            ("Voltar", None)
+        ]
+
+        start_y = HEIGHT // 4
+        for i, opt in enumerate(settings_options):
+            y_pos = start_y + i * 50
+            is_selected = (i == settings_selected)
+            if opt[3] is None:  # Opção simples (voltar)
+                color = CYAN if is_selected else WHITE
+                prefix = "► " if is_selected else "  "
+                draw_centered_text(screen, prefix + opt[0], font_md, color, y_pos, BLACK)
+            elif isinstance(opt[3], list):  # Enum
+                color = CYAN if is_selected else WHITE
+                current_val = settings.get(opt[1], opt[3][0])
+                prefix = "► " if is_selected else "  "
+                draw_centered_text(screen, f"{prefix}{opt[0]}: < {current_val} >", font_md, color, y_pos, BLACK)
+            else:  # Slider
+                color = CYAN if is_selected else WHITE
+                draw_slider(screen, opt[0], settings.get(opt[1], 0.5), opt[2], opt[3], y_pos, font_md, is_selected)
+
+        draw_centered_text(screen, "[↑/↓] Navegar  [←/→] Ajustar  [ESC] Voltar", font_sm, (150, 150, 150), HEIGHT - 60, BLACK)
+
+        pygame.display.flip()
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                running = False
+                if arduino_reader:
+                    arduino_reader.stop()
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    current_state = STATE_MENU
+                    save_json(SETTINGS_FILE, settings)
+                elif event.key == pygame.K_UP:
+                    settings_selected = (settings_selected - 1) % len(settings_options)
+                elif event.key == pygame.K_DOWN:
+                    settings_selected = (settings_selected + 1) % len(settings_options)
+                elif event.key == pygame.K_LEFT or event.key == pygame.K_RIGHT:
+                    opt = settings_options[settings_selected]
+                    if opt[3] is not None and not isinstance(opt[3], list):  # Slider
+                        key = opt[1]
+                        current = settings.get(key, 0.5)
+                        step = 0.05
+                        if event.key == pygame.K_LEFT:
+                            settings[key] = max(opt[2], current - step)
+                        else:
+                            settings[key] = min(opt[3], current + step)
+                        if sound_enabled:
+                            pygame.mixer.music.set_volume(settings.get("music_volume", 0.3))
+                    elif isinstance(opt[3], list):  # Enum
+                        key = opt[1]
+                        values = opt[3]
+                        current_idx = values.index(settings.get(key, values[0]))
+                        if event.key == pygame.K_LEFT:
+                            settings[key] = values[(current_idx - 1) % len(values)]
+                        else:
+                            settings[key] = values[(current_idx + 1) % len(values)]
+                        if key == "difficulty":
+                            difficulty = settings["difficulty"]
+                    elif opt[1] in ["screen_shake", "colorblind_mode"]:  # Boolean toggle
+                        key = opt[1]
+                        settings[key] = not settings.get(key, True)
+                    elif event.key == pygame.K_RETURN or event.key == pygame.K_SPACE:
+                        if opt[0] == "Voltar":
+                            current_state = STATE_MENU
+                            save_json(SETTINGS_FILE, settings)
+                elif event.key == pygame.K_RETURN or event.key == pygame.K_SPACE:
+                    opt = settings_options[settings_selected]
+                    if opt[0] == "Voltar":
+                        current_state = STATE_MENU
+                        save_json(SETTINGS_FILE, settings)
+                    elif opt[1] in ["screen_shake", "colorblind_mode"]:
+                        settings[opt[1]] = not settings.get(opt[1], True)
+
+    # ============================================================
+    # ESTADO LEADERBOARD
+    # ============================================================
+    elif current_state == STATE_LEADERBOARD:
+        screen.fill((10, 15, 25))
+        draw_centered_text(screen, "LEADERBOARD", font_lg, YELLOW, HEIGHT // 8, BLACK)
+
+        # Abas por modo
+        modes = [(MODE_STORY, "HISTÓRIA"), (MODE_INFINITE, "INFINITO"), (MODE_DAILY, "DIÁRIO")]
+        tab_y = HEIGHT // 5
+        for i, (mode_key, mode_name) in enumerate(modes):
+            x = WIDTH // 2 - 250 + i * 250
+            color = CYAN if i == leaderboard_tab else WHITE
+            prefix = "► " if i == leaderboard_tab else "  "
+            draw_text_with_shadow(screen, prefix + mode_name, font_md, color, (x, tab_y), BLACK)
+
+        # Scores do modo selecionado
+        current_mode = modes[leaderboard_tab][0]
+        scores = get_mode_leaderboard(current_mode, 10)
+        if scores:
+            start_y = HEIGHT // 4 + 40
+            draw_centered_text(screen, "POS   NOME           FASE   ENTREGAS   SCORE", font_sm, CYAN, start_y, BLACK)
+            for idx, entry in enumerate(scores):
+                line = f"{idx+1:2d}.  {entry['name']:12s}  {entry['phase']:3d}    {entry['deliveries']:3d}       {entry['score']:,}"
+                draw_centered_text(screen, line, font_sm, WHITE, start_y + 30 + idx * 25, BLACK)
+        else:
+            draw_centered_text(screen, "Nenhum registro ainda. Jogue para aparecer aqui!", font_md, WHITE, HEIGHT // 2, BLACK)
+
+        draw_centered_text(screen, "[←/→] Alternar Modo  [ESC] Voltar", font_sm, (150, 150, 150), HEIGHT - 80, BLACK)
+        pygame.display.flip()
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                running = False
+                if arduino_reader:
+                    arduino_reader.stop()
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    current_state = STATE_MENU
+                elif event.key == pygame.K_LEFT:
+                    leaderboard_tab = (leaderboard_tab - 1) % len(modes)
+                elif event.key == pygame.K_RIGHT:
+                    leaderboard_tab = (leaderboard_tab + 1) % len(modes)
+
+if arduino_reader:
+    arduino_reader.stop()
+
+pygame.quit()
+sys.exit(
